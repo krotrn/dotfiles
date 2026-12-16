@@ -33,6 +33,27 @@ on_battery() {
         org.freedesktop.UPower OnBattery 2>/dev/null | grep -q true
 }
 
+# The panel's current refresh rate, rounded to whole Hz
+panel_hz() {
+    hyprctl monitors 2>/dev/null | awk -v p="$panel" '
+        $1 == "Monitor" { on = ($2 == p); next }
+        on && /@/ { split($1, a, "@"); printf "%d\n", a[2] + 0.5; exit }'
+}
+
+# Hyprland can reset the mode on its own (after resume, for one), so this
+# compares against the live rate instead of remembering what it last set
+sync_refresh() {
+    local hz
+    hz=$(panel_hz)
+    [ -n "$hz" ] || return 0
+    if [ "$1" = battery ]; then
+        [ "$hz" = 60 ] || set_refresh "$battery_mode"
+    else
+        [ "$hz" = 60 ] && set_refresh preferred
+    fi
+    return 0
+}
+
 set_refresh() {
     if hyprctl eval "hl.monitor({ output = \"$panel\", mode = \"$1\", position = \"auto\", scale = \"1\" })" >/dev/null 2>&1; then
         log "$panel: $1"
@@ -74,13 +95,12 @@ state=
 apply() {
     local now=ac
     on_battery && now=battery
+    sync_refresh "$now"
     [ "$now" = "$state" ] && return
     state=$now
     if [ "$now" = battery ]; then
-        set_refresh "$battery_mode"
         pause_containers
     else
-        set_refresh preferred
         resume_containers
     fi
 }
@@ -90,7 +110,11 @@ coproc events { exec upower --monitor; }
 # shellcheck disable=SC2154 # events_PID is set by coproc
 trap 'kill "$events_PID" 2>/dev/null; exit 0' TERM INT
 
+# Also re-check every 15 s, so a mode Hyprland reset is put back quickly
 apply
-while read -r _ <&"${events[0]}"; do
+while :; do
+    read -r -t 15 _ <&"${events[0]}"
+    rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -gt 128 ] || break # upower exited
     apply
 done
