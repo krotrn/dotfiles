@@ -48,6 +48,24 @@ config.max_fps = 144
 config.animation_fps = 144
 config.front_end = "WebGpu"
 
+-- On battery, blink the cursor on and off instead of fading it at
+-- animation_fps: the fade redraws the window up to 144 times a second and
+-- keeps the GPU from sleeping. Checked on every status update (about 1 s).
+wezterm.on("update-status", function(window)
+	local on_battery = false
+	for _, b in ipairs(wezterm.battery_info()) do
+		if b.state == "Discharging" then
+			on_battery = true
+		end
+	end
+	local overrides = window:get_config_overrides() or {}
+	local want = on_battery and 1 or nil
+	if overrides.animation_fps ~= want then
+		overrides.animation_fps = want
+		window:set_config_overrides(overrides)
+	end
+end)
+
 -- Scrollback
 config.scrollback_lines = 100000
 

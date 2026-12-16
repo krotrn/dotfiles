@@ -658,12 +658,12 @@ PanelWindow {
         }
 
         // cat: a gif as a matrix in the theme tone through the wallpaper shader (like Wall in look 0), which one — services/Gifs, the tile itself — Gif.
-        // Dances only while home is visible
+        // Dances only while home is visible, and holds still on battery (decoding it costs about 1.6 W)
         Component {
             id: catW
             W {
                 id: cw
-                Gif { anchors.fill: parent; playing: root.home; bg: cw.color }
+                Gif { anchors.fill: parent; playing: root.home && !UPower.onBattery; bg: cw.color }
             }
         }
 
