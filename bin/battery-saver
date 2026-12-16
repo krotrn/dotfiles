@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Switch battery-saving settings when the charger is plugged in or pulled out.
+#
+# On battery:
+#   - the laptop panel runs at 60 Hz instead of its full refresh rate
+#   - running Docker containers are paused (their state is kept). On mains,
+#     only the containers this script paused are resumed. Docker is never
+#     started just to check, since even `docker ps` would start it.
+#
+# monitors.lua picks the same refresh rate whenever the config loads.
+# Started once per session from Hyprland's autostart; a newer instance
+# replaces an older one.
+
+set -u
+
+tag=battery-saver
+panel=eDP-1
+battery_mode=1920x1080@60
+run="${XDG_RUNTIME_DIR:-/tmp}"
+pidfile="$run/$tag.pid"
+paused_list="$run/$tag.docker-paused"
+
+log() { logger -t "$tag" -- "$*"; }
+
+if [ -r "$pidfile" ]; then
+    old=$(cat "$pidfile")
+    [ -n "$old" ] && [ "$old" != $$ ] && kill "$old" 2>/dev/null
+fi
+echo $$ >"$pidfile"
+
+on_battery() {
+    busctl get-property org.freedesktop.UPower /org/freedesktop/UPower \
+        org.freedesktop.UPower OnBattery 2>/dev/null | grep -q true
+}
+
+set_refresh() {
+    if hyprctl eval "hl.monitor({ output = \"$panel\", mode = \"$1\", position = \"auto\", scale = \"1\" })" >/dev/null 2>&1; then
+        log "$panel: $1"
+    else
+        log "$panel: setting $1 failed, Hyprland not answering"
+    fi
+}
+
+docker_up() { systemctl is-active --quiet docker.service; }
+
+pause_containers() {
+    docker_up || return 0
+    local ids
+    ids=$(timeout 20 docker ps -q --filter status=running) || return 0
+    [ -n "$ids" ] || return 0
+    # shellcheck disable=SC2086 # one argument per container id
+    if timeout 30 docker pause $ids >/dev/null; then
+        echo "$ids" >>"$paused_list"
+        log "docker: paused $(echo "$ids" | wc -l) container(s)"
+    else
+        log "docker: pausing containers failed"
+    fi
+}
+
+resume_containers() {
+    [ -s "$paused_list" ] || return 0
+    if docker_up; then
+        local ids
+        ids=$(timeout 20 docker ps -q --filter status=paused | grep -xFf "$paused_list")
+        # shellcheck disable=SC2086 # one argument per container id
+        if [ -n "$ids" ] && timeout 30 docker unpause $ids >/dev/null; then
+            log "docker: resumed $(echo "$ids" | wc -l) container(s)"
+        fi
+    fi
+    rm -f "$paused_list"
+}
+
+state=
+apply() {
+    local now=ac
+    on_battery && now=battery
+    [ "$now" = "$state" ] && return
+    state=$now
+    if [ "$now" = battery ]; then
+        set_refresh "$battery_mode"
+        pause_containers
+    else
+        set_refresh preferred
+        resume_containers
+    fi
+}
+
+# upower prints a line on every power change, including the charger
+coproc events { exec upower --monitor; }
+# shellcheck disable=SC2154 # events_PID is set by coproc
+trap 'kill "$events_PID" 2>/dev/null; exit 0' TERM INT
+
+apply
+while read -r _ <&"${events[0]}"; do
+    apply
+done

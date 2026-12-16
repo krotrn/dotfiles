@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Show or switch which GPU drives the laptop panel (the ASUS GPU MUX).
+#
+#   gpu-mode           show the active mode, and the one set for the next boot
+#   gpu-mode hybrid    panel on the Intel GPU; the NVIDIA GPU sleeps when idle.
+#                      Longest battery life.
+#   gpu-mode dgpu      panel on the NVIDIA GPU. Best for games, but the NVIDIA
+#                      GPU stays awake (about 10-13 W more).
+#
+# A switch takes effect after a reboot. If a mode ever boots to a black
+# screen, go to a text console (Ctrl+Alt+F3), log in, run `gpu-mode dgpu`,
+# then `systemctl reboot`.
+
+set -u
+
+attr=
+for a in /sys/class/firmware-attributes/*/attributes/gpu_mux_mode; do
+    [ -d "$a" ] && attr=$a && break
+done
+if [ -z "$attr" ]; then
+    echo "gpu-mode: this laptop has no GPU MUX switch" >&2
+    exit 1
+fi
+
+mode_name() {
+    case $1 in
+        0) echo dgpu ;;
+        1) echo hybrid ;;
+        *) echo "unknown ($1)" ;;
+    esac
+}
+
+# Which GPU drives the internal panel in this boot
+active_mode() {
+    local c
+    for c in /sys/class/drm/card*-eDP-*; do
+        [ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+        case $(basename "$(readlink -f "$c/../device/driver")") in
+            nvidia) echo dgpu; return ;;
+            i915 | xe) echo hybrid; return ;;
+        esac
+    done
+    echo unknown
+}
+
+# asusd holds MUX writes until shutdown, so the firmware value only changes
+# then; until that happens, the value for the next boot is asusd's queued one
+mux_next_value() {
+    local queued
+    queued=$(busctl get-property xyz.ljones.Asusd /xyz/ljones/asus_armoury/gpu_mux_mode \
+        xyz.ljones.AsusArmoury QueuedGpuValue 2>/dev/null | awk '{print $2}')
+    case $queued in
+        0 | 1) echo "$queued" ;;
+        *) cat "$attr/current_value" ;;
+    esac
+}
+
+next_mode() { mode_name "$(mux_next_value)"; }
+
+case ${1:-} in
+    '')
+        active=$(active_mode)
+        next=$(next_mode)
+        echo "active: $active"
+        [ "$next" != "$active" ] && echo "after reboot: $next"
+        ;;
+    hybrid | dgpu)
+        want=$1
+        [ "$want" = hybrid ] && value=1 || value=0
+        if ! asusctl armoury set gpu_mux_mode "$value" >/dev/null 2>&1 ||
+            [ "$(mux_next_value)" != "$value" ]; then
+            echo "gpu-mode: could not set the MUX to $want" >&2
+            exit 1
+        fi
+        if [ "$(active_mode)" = "$want" ]; then
+            echo "Already in $want mode."
+        else
+            echo "Set to $want. Reboot to switch: systemctl reboot"
+        fi
+        ;;
+    -h | --help | help)
+        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "usage: gpu-mode [hybrid|dgpu]" >&2
+        exit 2
+        ;;
+esac
